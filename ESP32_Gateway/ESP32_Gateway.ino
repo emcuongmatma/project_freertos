@@ -135,6 +135,7 @@ void updateBlynk() {
     lastDoorState = doorState;
   }
 
+  // 4. Gửi thông báo đẩy về điện thoại mỗi 30s nếu có cháy
   if (isFire) {
     static unsigned long lastNotify = 0;
     if (millis() - lastNotify > 30000) {

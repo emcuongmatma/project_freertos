@@ -29,6 +29,7 @@ struct SensorData {
   bool isFire;
 };
 
+// Khởi tạo giá trị mặc định cho cảm biến
 SensorData currentData = { 0, 1, false };
 
 // Ngưỡng phát hiện khí Gas (Có thể thay đổi từ Blynk)
@@ -66,12 +67,14 @@ void setup() {
   while (!Serial) { ; }
   Serial.println(F("Init Fire Alarm Sys..."));
 
+  // Khởi tạo chân I/O
   pinMode(MQ2_PIN, INPUT);
   pinMode(FLAME_PIN, INPUT);
   pinMode(RELAY_PUMP_PIN, OUTPUT);
   pinMode(RELAY_FAN_PIN, OUTPUT);
   pinMode(BUZZER_PIN, OUTPUT);
 
+  // Khởi tạo trạng thái tắt an toàn ban đầu
   digitalWrite(RELAY_PUMP_PIN, LOW);
   digitalWrite(RELAY_FAN_PIN, LOW);
   digitalWrite(BUZZER_PIN, LOW);
@@ -83,7 +86,7 @@ void setup() {
   controlQueue = xQueueCreate(5, sizeof(SystemCmd)); // Giảm xuống 5 để tiết kiệm RAM
 
   if (sensorDataMutex != NULL && controlQueue != NULL) {
-    // Tăng nhẹ stack để đảm bảo ổn định (Số word - 2 byte/word)
+  
     BaseType_t t1 = xTaskCreate(TaskReadSensors, "Sens", 85, NULL, 3, NULL);
     BaseType_t t2 = xTaskCreate(TaskControlActuators, "Ctrl", 85, NULL, 2, NULL);
     BaseType_t t3 = xTaskCreate(TaskUARTComm, "UART", 120, NULL, 1, NULL);
@@ -197,26 +200,31 @@ void TaskUARTComm(void *pvParameters) {
   bool firstSync = true;
 
   for (;;) {
+    // 1. Lấy dữ liệu cảm biến an toàn qua Mutex
     if (xSemaphoreTake(sensorDataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
       localData = currentData;
       xSemaphoreGive(sensorDataMutex);
     }
 
-    // Gửi đồng bộ ban đầu khi mới khởi động
+    // 2. Gửi đồng bộ ban đầu khi mới khởi động
     if (firstSync) {
       espSerial.print(F("GAS_TH:"));
       espSerial.println(gasThreshold);
       firstSync = false;
     }
-    //đọc lệnh từ esp32
+    
+    // 3. Đọc lệnh từ ESP32
     if (espSerial.available() > 0) {
       char buf[25]; // Tăng một chút phòng trường hợp nhận thiếu
       int len = espSerial.readBytesUntil('\n', buf, sizeof(buf) - 1);
+      
+      // Loại bỏ ký tự '\r' dư thừa từ println của ESP32
       if (len > 0 && buf[len - 1] == '\r') {
-        len--; // Loại bỏ ký tự \r do dãy \r\n từ println của ESP32 tạo ra
+        len--; 
       }
       buf[len] = '\0';
       
+      // Xử lý các tập lệnh (Parser)
       if (strncmp(buf, "SET_GAS:", 8) == 0) {
         gasThreshold = atoi(&buf[8]);
         Serial.print(F("New TH: ")); Serial.println(gasThreshold);
@@ -235,16 +243,19 @@ void TaskUARTComm(void *pvParameters) {
         else if (strcmp(cmd, "DOOR_OPEN") == 0) sCmd = DOOR_OPEN;
         else if (strcmp(cmd, "DOOR_CLOSE") == 0) sCmd = DOOR_CLOSE;
         else valid = false;
+        
+        // Đẩy lệnh nhận được vào Hàng đợi Queue để Task 2 thực thi
         if (valid) xQueueSend(controlQueue, &sCmd, 0);
       }
     }
 
-    // Đọc trạng thái chân để gửi lên Blynk
+    // 4. Lấy trạng thái chân thực tế thời gian thực
     int pStat = digitalRead(RELAY_PUMP_PIN);
     int fStat = digitalRead(RELAY_FAN_PIN);
     int dStat = (doorServo.read() > 45) ? 1 : 0;
 
-    // Gửi DATA mở rộng: Gas,Flame,IsFire,Pump,Fan,Door
+    // 5. Đóng gói và gửi DATA lên ESP32
+    // Định dạng: DATA:Gas,Flame,IsFire,Pump,Fan,Door
     Serial.println(F("Send Task Run..."));
     espSerial.print(F("DATA:"));
     espSerial.print(localData.gas);
