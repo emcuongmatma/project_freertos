@@ -33,9 +33,7 @@ SensorData currentData = { 0, 1, false };
 
 // Ngưỡng phát hiện khí Gas (Có thể thay đổi từ Blynk)
 int gasThreshold = 300;
-bool isAutoMode = true;  // Trạng thái nút gạt Auto trên App
-unsigned long manualOverrideMillis = 0; // Thời điểm cuối cùng có tác động tay
-const unsigned long OVERRIDE_DURATION = 300000; // 5 phút (ms)
+bool isAutoMode = true;  // Trạng thái hệ thống (từ ESP32)
 
 // --- FreeRTOS IPC (Inter-Process Communication) ---
 // 1. Mutex để bảo vệ biến currentData khi nhiều task cùng đọc/ghi (Task 1 ghi, Task 3 đọc)
@@ -122,22 +120,18 @@ void TaskReadSensors(void *pvParameters) {
       xSemaphoreGive(sensorDataMutex);
     }
 
-    // 2. Bắn Event vào Queue chỉ khi trạng thái thay đổi VÀ đang ở chế độ AUTO (không bị ghi đè)
-    if (fireDetected != lastFireState) {
-      bool isTimedOut = (manualOverrideMillis == 0) ? true : (millis() - manualOverrideMillis > OVERRIDE_DURATION);
-      
-      if (isAutoMode && isTimedOut) {
-        SystemCmd cmd = fireDetected ? ALARM_ON : ALARM_OFF;
-        if (xQueueSend(controlQueue, &cmd, 0) != pdPASS) {
-           Serial.println(F("Err: Queue Full"));
-        }
-      } else if (!isTimedOut) {
-        Serial.println(F("Override: Waiting 5m..."));
+    // 2. Kích hoạt tự động chỉ khi ở chế độ AUTO thực sự
+    if (isAutoMode && fireDetected != lastFireState) {
+      SystemCmd cmd = fireDetected ? ALARM_ON : ALARM_OFF;
+      if (xQueueSend(controlQueue, &cmd, 0) != pdPASS) {
+         Serial.println(F("Err: Queue Full"));
       }
       lastFireState = fireDetected;
+    } else if (!isAutoMode && fireDetected != lastFireState) {
+      lastFireState = fireDetected; // Cập nhật trạng thái nhưng không làm gì
     }
 
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    vTaskDelay(pdMS_TO_TICKS(100));
   }
 }
 
@@ -223,20 +217,14 @@ void TaskUARTComm(void *pvParameters) {
       }
       buf[len] = '\0';
       
-      // Xử lý lệnh thủ công không dùng String object nếu có thể, 
-      // nhưng ở đây ta dùng if đơn giản
       if (strncmp(buf, "SET_GAS:", 8) == 0) {
         gasThreshold = atoi(&buf[8]);
         Serial.print(F("New TH: ")); Serial.println(gasThreshold);
         espSerial.print(F("GAS_TH:")); espSerial.println(gasThreshold);
       } else if (strncmp(buf, "SET_MODE:", 9) == 0) {
         isAutoMode = (strcmp(&buf[9], "AUTO") == 0);
-        // Khi chuyển sang MANUAL cũng reset timer để chắc chắn
-        if (!isAutoMode) manualOverrideMillis = millis(); 
-        else manualOverrideMillis = 0;
         Serial.print(F("Mode: ")); Serial.println(isAutoMode ? F("AUTO") : F("MAN"));
       } else if (strncmp(buf, "CMD:", 4) == 0) {
-        manualOverrideMillis = millis(); // Reset timer ghi đè khi có lệnh tay
         char* cmd = &buf[4];
         SystemCmd sCmd;
         bool valid = true;
@@ -271,6 +259,6 @@ void TaskUARTComm(void *pvParameters) {
     espSerial.print(',');
     espSerial.println(dStat);
 
-    vTaskDelay(pdMS_TO_TICKS(500));
+    vTaskDelay(pdMS_TO_TICKS(100));
   }
 }

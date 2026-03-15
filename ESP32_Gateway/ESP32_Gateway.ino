@@ -15,17 +15,18 @@ char pass[] = "88888888";
 #define TXD2 17
 
 int gasValue = 0;
-int flameStatus = 1; 
+int flameStatus = 1;
 bool isFire = false;
 int pumpState = 0;
 int fanState = 0;
 int doorState = 0;
+bool isAutoMode = true;  // Biến cờ theo dõi chế độ hiện tại
 
 void setup() {
   Serial.begin(115200);
   Serial2.begin(38400, SERIAL_8N1, RXD2, TXD2);
-  Serial2.setTimeout(50); // Timeout ngắn để hạn chế trễ
-  
+  Serial2.setTimeout(50);  // Timeout ngắn để hạn chế trễ
+
   Serial.println("Starting ESP32 Gateway...");
 
   WiFi.begin(ssid, pass);
@@ -41,14 +42,14 @@ void setup() {
 
 void loop() {
   Blynk.run();
-  
+
   if (Serial2.available()) {
     String data = Serial2.readStringUntil('\n');
     data.trim();
 
     if (data.startsWith("DATA:")) {
-      String payload = data.substring(5); 
-      
+      String payload = data.substring(5);
+
       int idx1 = payload.indexOf(',');
       int idx2 = payload.indexOf(',', idx1 + 1);
       int idx3 = payload.indexOf(',', idx2 + 1);
@@ -62,11 +63,10 @@ void loop() {
         pumpState = payload.substring(idx3 + 1, idx4).toInt();
         fanState = payload.substring(idx4 + 1, idx5).toInt();
         doorState = payload.substring(idx5 + 1).toInt();
-        
+
         updateBlynk();
       }
-    }
-    else if (data.startsWith("GAS_TH:")) {
+    } else if (data.startsWith("GAS_TH:")) {
       int th = data.substring(7).toInt();
       Blynk.virtualWrite(V3, th);
     }
@@ -84,10 +84,12 @@ void updateBlynk() {
     Blynk.virtualWrite(V2, "BÌNH THƯỜNG");
   }
 
-  // Đồng bộ feedback với app thực tế
-  Blynk.virtualWrite(V4, pumpState);
-  Blynk.virtualWrite(V6, fanState);
-  Blynk.virtualWrite(V7, doorState);
+  // Đồng bộ feedback với app thực tế (chỉ ghi đè khi ở Auto)
+  if (isAutoMode) {
+    Blynk.virtualWrite(V4, pumpState);
+    Blynk.virtualWrite(V6, fanState);
+    Blynk.virtualWrite(V7, doorState);
+  }
 
   if (isFire) {
     static unsigned long lastNotify = 0;
@@ -104,8 +106,10 @@ void updateBlynk() {
 
 BLYNK_WRITE(V10) {
   if (param.asInt()) {
+    isAutoMode = true;
     Serial2.println("SET_MODE:AUTO");
   } else {
+    isAutoMode = false;
     Serial2.println("SET_MODE:MANUAL");
   }
 }
@@ -118,9 +122,12 @@ BLYNK_WRITE(V3) {
 
 BLYNK_WRITE(V4) {
   long val = param.asInt();
+  isAutoMode = false;
+  Blynk.virtualWrite(V10, isAutoMode);
+  Serial2.println("SET_MODE:MANUAL"); // Đồng bộ xuống Arduino
   if (val) {
-    Serial2.println("CMD:PUMP_ON");        // Đảm bảo gửi đúng cú pháp cho Arduino
-    pumpState = 1;                         // Cập nhật nội bộ để tránh widget nhảy loạn
+    Serial2.println("CMD:PUMP_ON");  
+    pumpState = 1;                   
   } else {
     Serial2.println("CMD:PUMP_OFF");
     pumpState = 0;
@@ -129,6 +136,9 @@ BLYNK_WRITE(V4) {
 
 BLYNK_WRITE(V6) {
   long val = param.asInt();
+  isAutoMode = false;
+  Blynk.virtualWrite(V10, isAutoMode);
+  Serial2.println("SET_MODE:MANUAL"); // Đồng bộ xuống Arduino
   if (val) {
     Serial2.println("CMD:FAN_ON");
     fanState = 1;
@@ -140,6 +150,9 @@ BLYNK_WRITE(V6) {
 
 BLYNK_WRITE(V7) {
   long val = param.asInt();
+  isAutoMode = false;
+  Blynk.virtualWrite(V10, isAutoMode);
+  Serial2.println("SET_MODE:MANUAL"); // Đồng bộ xuống Arduino
   if (val) {
     Serial2.println("CMD:DOOR_OPEN");
     doorState = 1;
