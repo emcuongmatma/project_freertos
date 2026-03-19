@@ -14,11 +14,6 @@
 #define RELAY_FAN_PIN 11
 #define BUZZER_PIN 12
 
-// --- Định nghĩa UART với ESP32 ---
-#define RX_PIN 4
-#define TX_PIN 5
-SoftwareSerial espSerial(RX_PIN, TX_PIN);
-
 // --- Đối tượng Servo ---
 Servo doorServo;
 
@@ -62,7 +57,6 @@ void TaskUARTComm(void *pvParameters);
 
 void setup() {
   Serial.begin(9600);
-  espSerial.begin(38400);  // 38400 là tốc độ ổn định nhất cho SoftwareSerial
 
   while (!Serial) { ; }
   Serial.println(F("Init Fire Alarm Sys..."));
@@ -208,15 +202,15 @@ void TaskUARTComm(void *pvParameters) {
 
     // 2. Gửi đồng bộ ban đầu khi mới khởi động
     if (firstSync) {
-      espSerial.print(F("GAS_TH:"));
-      espSerial.println(gasThreshold);
+      Serial.print(F("GAS_TH:"));
+      Serial.println(gasThreshold);
       firstSync = false;
     }
     
     // 3. Đọc lệnh từ ESP32
-    if (espSerial.available() > 0) {
+    if (Serial.available() > 0) {
       char buf[25]; // Tăng một chút phòng trường hợp nhận thiếu
-      int len = espSerial.readBytesUntil('\n', buf, sizeof(buf) - 1);
+      int len = Serial.readBytesUntil('\n', buf, sizeof(buf) - 1);
       
       // Loại bỏ ký tự '\r' dư thừa từ println của ESP32
       if (len > 0 && buf[len - 1] == '\r') {
@@ -227,8 +221,8 @@ void TaskUARTComm(void *pvParameters) {
       // Xử lý các tập lệnh (Parser)
       if (strncmp(buf, "SET_GAS:", 8) == 0) {
         gasThreshold = atoi(&buf[8]);
-        Serial.print(F("New TH: ")); Serial.println(gasThreshold);
-        espSerial.print(F("GAS_TH:")); espSerial.println(gasThreshold);
+        //Serial.print(F("New TH: ")); Serial.println(gasThreshold);
+        Serial.print(F("GAS_TH:")); Serial.println(gasThreshold);
       } else if (strncmp(buf, "SET_MODE:", 9) == 0) {
         isAutoMode = (strcmp(&buf[9], "AUTO") == 0);
         Serial.print(F("Mode: ")); Serial.println(isAutoMode ? F("AUTO") : F("MAN"));
@@ -257,18 +251,18 @@ void TaskUARTComm(void *pvParameters) {
     // 5. Đóng gói và gửi DATA lên ESP32
     // Định dạng: DATA:Gas,Flame,IsFire,Pump,Fan,Door
     Serial.println(F("Send Task Run..."));
-    espSerial.print(F("DATA:"));
-    espSerial.print(localData.gas);
-    espSerial.print(',');
-    espSerial.print(localData.flame);
-    espSerial.print(',');
-    espSerial.print(localData.isFire ? 1 : 0);
-    espSerial.print(',');
-    espSerial.print(pStat);
-    espSerial.print(',');
-    espSerial.print(fStat);
-    espSerial.print(',');
-    espSerial.println(dStat);
+    Serial.print(F("DATA:"));
+    Serial.print(localData.gas);
+    Serial.print(',');
+    Serial.print(localData.flame);
+    Serial.print(',');
+    Serial.print(localData.isFire ? 1 : 0);
+    Serial.print(',');
+    Serial.print(pStat);
+    Serial.print(',');
+    Serial.print(fStat);
+    Serial.print(',');
+    Serial.println(dStat);
 
     vTaskDelay(pdMS_TO_TICKS(100));
   }

@@ -33,7 +33,7 @@ bool isAutoMode = true;  // Biến cờ theo dõi chế độ hiện tại
 
 void setup() {
   Serial.begin(115200);
-  Serial2.begin(38400, SERIAL_8N1, RXD2, TXD2);
+  Serial2.begin(9600, SERIAL_8N1, RXD2, TXD2);
   Serial2.setTimeout(50);  // Timeout ngắn để hạn chế trễ
 
   Serial.println("Starting ESP32 Gateway...");
