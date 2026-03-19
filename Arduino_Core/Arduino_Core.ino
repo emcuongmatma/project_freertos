@@ -56,7 +56,7 @@ void TaskControlActuators(void *pvParameters);
 void TaskUARTComm(void *pvParameters);
 
 void setup() {
-  Serial.begin(9600);
+  Serial.begin(115200);
 
   while (!Serial) { ; }
   Serial.println(F("Init Fire Alarm Sys..."));
@@ -77,13 +77,13 @@ void setup() {
   doorServo.write(0);
 
   sensorDataMutex = xSemaphoreCreateMutex();
-  controlQueue = xQueueCreate(5, sizeof(SystemCmd)); // Giảm xuống 5 để tiết kiệm RAM
+  controlQueue = xQueueCreate(10, sizeof(SystemCmd));
 
   if (sensorDataMutex != NULL && controlQueue != NULL) {
   
-    BaseType_t t1 = xTaskCreate(TaskReadSensors, "Sens", 85, NULL, 3, NULL);
-    BaseType_t t2 = xTaskCreate(TaskControlActuators, "Ctrl", 85, NULL, 2, NULL);
-    BaseType_t t3 = xTaskCreate(TaskUARTComm, "UART", 120, NULL, 1, NULL);
+    BaseType_t t1 = xTaskCreate(TaskReadSensors, "Sens", 100, NULL, 3, NULL);
+    BaseType_t t2 = xTaskCreate(TaskControlActuators, "Ctrl", 100, NULL, 2, NULL);
+    BaseType_t t3 = xTaskCreate(TaskUARTComm, "UART", 150, NULL, 1, NULL);
 
     if (t1 != pdPASS || t2 != pdPASS || t3 != pdPASS) {
       Serial.println(F("Err: RAM Low!"));
@@ -109,23 +109,27 @@ void TaskReadSensors(void *pvParameters) {
     int flameStat = digitalRead(FLAME_PIN);
     bool fireDetected = (gasVal > gasThreshold || flameStat == LOW);
 
-    // 1. Cập nhật vùng nhớ dùng chung với Mutex
+    // 1. Cập nhật vùng nhớ dùng chung với Mutex (bảo vệ cả SensorData và Config)
     if (xSemaphoreTake(sensorDataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
       currentData.gas = gasVal;
       currentData.flame = flameStat;
       currentData.isFire = fireDetected;
+      
+      // Đọc an toàn các biến cấu hình
+      bool autoModeLocal = isAutoMode;
+      int thresholdLocal = gasThreshold;
       xSemaphoreGive(sensorDataMutex);
-    }
 
-    // 2. Kích hoạt tự động chỉ khi ở chế độ AUTO thực sự
-    if (isAutoMode && fireDetected != lastFireState) {
-      SystemCmd cmd = fireDetected ? ALARM_ON : ALARM_OFF;
-      if (xQueueSend(controlQueue, &cmd, 0) != pdPASS) {
-         Serial.println(F("Err: Queue Full"));
+      // 2. Kích hoạt tự động chỉ khi ở chế độ AUTO thực sự
+      if (autoModeLocal && fireDetected != lastFireState) {
+        SystemCmd cmd = fireDetected ? ALARM_ON : ALARM_OFF;
+        if (xQueueSend(controlQueue, &cmd, pdMS_TO_TICKS(10)) != pdPASS) {
+           Serial.println(F("Err: Queue Full"));
+        }
+        lastFireState = fireDetected;
+      } else if (!autoModeLocal && fireDetected != lastFireState) {
+        lastFireState = fireDetected; // Cập nhật trạng thái nhưng không làm gì
       }
-      lastFireState = fireDetected;
-    } else if (!isAutoMode && fireDetected != lastFireState) {
-      lastFireState = fireDetected; // Cập nhật trạng thái nhưng không làm gì
     }
 
     vTaskDelay(pdMS_TO_TICKS(100));
@@ -191,20 +195,26 @@ void TaskControlActuators(void *pvParameters) {
 void TaskUARTComm(void *pvParameters) {
   (void)pvParameters;
   SensorData localData;
+  bool localMode;
   bool firstSync = true;
 
   for (;;) {
-    // 1. Lấy dữ liệu cảm biến an toàn qua Mutex
+    // 1. Lấy dữ liệu cảm biến & config an toàn qua Mutex
     if (xSemaphoreTake(sensorDataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
       localData = currentData;
+      localMode = isAutoMode;
       xSemaphoreGive(sensorDataMutex);
     }
 
     // 2. Gửi đồng bộ ban đầu khi mới khởi động
     if (firstSync) {
-      Serial.print(F("GAS_TH:"));
-      Serial.println(gasThreshold);
-      firstSync = false;
+      if (xSemaphoreTake(sensorDataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        int th = gasThreshold;
+        xSemaphoreGive(sensorDataMutex);
+        Serial.print(F("GAS_TH:"));
+        Serial.println(th);
+        firstSync = false;
+      }
     }
     
     // 3. Đọc lệnh từ ESP32
@@ -220,11 +230,18 @@ void TaskUARTComm(void *pvParameters) {
       
       // Xử lý các tập lệnh (Parser)
       if (strncmp(buf, "SET_GAS:", 8) == 0) {
-        gasThreshold = atoi(&buf[8]);
-        //Serial.print(F("New TH: ")); Serial.println(gasThreshold);
-        Serial.print(F("GAS_TH:")); Serial.println(gasThreshold);
+        int newThreshold = atoi(&buf[8]);
+        if (newThreshold >= 0 && newThreshold <= 1023) {
+          xSemaphoreTake(sensorDataMutex, portMAX_DELAY);
+          gasThreshold = newThreshold;
+          xSemaphoreGive(sensorDataMutex);
+          Serial.print(F("GAS_TH:")); Serial.println(gasThreshold);
+        }
       } else if (strncmp(buf, "SET_MODE:", 9) == 0) {
-        isAutoMode = (strcmp(&buf[9], "AUTO") == 0);
+        bool newMode = (strcmp(&buf[9], "AUTO") == 0);
+        xSemaphoreTake(sensorDataMutex, portMAX_DELAY);
+        isAutoMode = newMode;
+        xSemaphoreGive(sensorDataMutex);
         Serial.print(F("Mode: ")); Serial.println(isAutoMode ? F("AUTO") : F("MAN"));
       } else if (strncmp(buf, "CMD:", 4) == 0) {
         char* cmd = &buf[4];
@@ -238,8 +255,8 @@ void TaskUARTComm(void *pvParameters) {
         else if (strcmp(cmd, "DOOR_CLOSE") == 0) sCmd = DOOR_CLOSE;
         else valid = false;
         
-        // Đẩy lệnh nhận được vào Hàng đợi Queue để Task 2 thực thi
-        if (valid) xQueueSend(controlQueue, &sCmd, 0);
+        // Đẩy lệnh nhận được vào Hàng đợi Queue để Task 2 thực thi (đợi 10ms nếu đầy)
+        if (valid) xQueueSend(controlQueue, &sCmd, pdMS_TO_TICKS(10));
       }
     }
 
@@ -249,8 +266,7 @@ void TaskUARTComm(void *pvParameters) {
     int dStat = (doorServo.read() > 45) ? 1 : 0;
 
     // 5. Đóng gói và gửi DATA lên ESP32
-    // Định dạng: DATA:Gas,Flame,IsFire,Pump,Fan,Door
-    Serial.println(F("Send Task Run..."));
+    // Định dạng: DATA:Gas,Flame,IsFire,Pump,Fan,Door,Mode
     Serial.print(F("DATA:"));
     Serial.print(localData.gas);
     Serial.print(',');
@@ -262,7 +278,9 @@ void TaskUARTComm(void *pvParameters) {
     Serial.print(',');
     Serial.print(fStat);
     Serial.print(',');
-    Serial.println(dStat);
+    Serial.print(dStat);
+    Serial.print(',');
+    Serial.println(localMode ? 1 : 0);
 
     vTaskDelay(pdMS_TO_TICKS(100));
   }

@@ -33,7 +33,7 @@ bool isAutoMode = true;  // Biến cờ theo dõi chế độ hiện tại
 
 void setup() {
   Serial.begin(115200);
-  Serial2.begin(9600, SERIAL_8N1, RXD2, TXD2);
+  Serial2.begin(115200, SERIAL_8N1, RXD2, TXD2);
   Serial2.setTimeout(50);  // Timeout ngắn để hạn chế trễ
 
   Serial.println("Starting ESP32 Gateway...");
@@ -47,6 +47,12 @@ void setup() {
 
   Blynk.config(BLYNK_AUTH_TOKEN);
   Blynk.connect();
+}
+
+// Đồng bộ trạng thái từ Blynk Server khi kết nối thành công
+BLYNK_CONNECTED() {
+  Serial.println("Blynk Connected, syncing states...");
+  Blynk.syncVirtual(V10, V3); // Đồng bộ Chế độ và Ngưỡng Gas
 }
 
 void loop() {
@@ -66,14 +72,16 @@ void loop() {
       int idx3 = payload.indexOf(',', idx2 + 1);
       int idx4 = payload.indexOf(',', idx3 + 1);
       int idx5 = payload.indexOf(',', idx4 + 1);
+      int idx6 = payload.indexOf(',', idx5 + 1);
 
-      if (idx1 > 0 && idx5 > 0) {
+      if (idx1 > 0 && idx6 > 0) {
         gasValue = payload.substring(0, idx1).toInt();
         flameStatus = payload.substring(idx1 + 1, idx2).toInt();
         isFire = (payload.substring(idx2 + 1, idx3).toInt() == 1);
         pumpState = payload.substring(idx3 + 1, idx4).toInt();
         fanState = payload.substring(idx4 + 1, idx5).toInt();
-        doorState = payload.substring(idx5 + 1).toInt();
+        doorState = payload.substring(idx5 + 1, idx6).toInt();
+        isAutoMode = (payload.substring(idx6 + 1).toInt() == 1);
 
         updateBlynk();  // Gọi hàm cập nhật Dashboard
       }
@@ -91,6 +99,7 @@ void updateBlynk() {
   static int lastPumpState = -1;
   static int lastFanState = -1;
   static int lastDoorState = -1;
+  static int lastMode = -1;
 
   // 1. Cảm biến Analog (Gas) nhảy số liên tục -> Chỉ cập nhật 1 giây 1 lần để chống lag
   if (millis() - lastGasUpdate > 1000) {
@@ -135,7 +144,13 @@ void updateBlynk() {
     lastDoorState = doorState;
   }
 
-  // 4. Gửi thông báo đẩy về điện thoại mỗi 30s nếu có cháy
+  // 4. Đồng bộ nút nhấn Mode (V10) nếu Arduino báo thay đổi (do Reset hoặc chuyển mode)
+  if (isAutoMode != lastMode) {
+    Blynk.virtualWrite(V10, isAutoMode ? 1 : 0);
+    lastMode = isAutoMode;
+  }
+
+  // 5. Gửi thông báo đẩy về điện thoại mỗi 30s nếu có cháy
   if (isFire) {
     static unsigned long lastNotify = 0;
     if (millis() - lastNotify > 30000) {
