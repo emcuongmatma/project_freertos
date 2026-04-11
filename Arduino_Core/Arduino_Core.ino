@@ -21,11 +21,11 @@ Servo doorServo;
 struct SensorData {
   int gas;
   int flame;
-  bool isFire;
+  uint8_t alarmState; // 0: Bình thường, 1: Gas, 2: Lửa, 3: Cả hai
 };
 
 // Khởi tạo giá trị mặc định cho cảm biến
-SensorData currentData = { 0, 1, false };
+SensorData currentData = { 0, 1, 0 };
 
 // Ngưỡng phát hiện khí Gas (Có thể thay đổi từ Blynk)
 int gasThreshold = 300;
@@ -41,13 +41,15 @@ QueueHandle_t controlQueue;
 // Danh sách trạng thái Lệnh điều khiển
 enum SystemCmd {
   ALARM_OFF = 0,
-  ALARM_ON = 1,
-  PUMP_ON = 2,
-  PUMP_OFF = 3,
-  FAN_ON = 4,
-  FAN_OFF = 5,
-  DOOR_OPEN = 6,
-  DOOR_CLOSE = 7
+  PUMP_ON = 1,
+  PUMP_OFF = 2,
+  FAN_ON = 3,
+  FAN_OFF = 4,
+  DOOR_OPEN = 5,
+  DOOR_CLOSE = 6,
+  ALARM_GAS = 7,  // Chỉ có khí gas
+  ALARM_FIRE = 8, // Chỉ có lửa
+  ALARM_BOTH = 9  // Có cả lửa và gas
 };
 
 // --- Khai báo nguyên mẫu hàm (Function Prototypes) ---
@@ -74,7 +76,7 @@ void setup() {
   digitalWrite(BUZZER_PIN, LOW);
 
   doorServo.attach(SERVO_PIN);
-  doorServo.write(0);
+  doorServo.write(90);
 
   sensorDataMutex = xSemaphoreCreateMutex();
   controlQueue = xQueueCreate(10, sizeof(SystemCmd));
@@ -102,33 +104,53 @@ void loop() {}
 // ============================================
 void TaskReadSensors(void *pvParameters) {
   (void)pvParameters;
-  bool lastFireState = false;
+  uint8_t lastAlarmState = 0; // 0: Bình thường, 1: Gas, 2: Lửa, 3: Cả hai
 
   for (;;) {
     int gasVal = analogRead(MQ2_PIN);
     int flameStat = digitalRead(FLAME_PIN);
-    bool fireDetected = (gasVal > gasThreshold || flameStat == LOW);
+    
+    int localThreshold = gasThreshold;
+    
+    bool gasDetected = (gasVal > localThreshold);
+    bool fireDetected = (flameStat == LOW);
+
+    // Xác định trạng thái khẩn cấp hiện tại
+    uint8_t currentAlarmState = 0;
+    if (gasDetected && fireDetected) {
+      currentAlarmState = 3;
+    } else if (fireDetected) {
+      currentAlarmState = 2;
+    } else if (gasDetected) {
+      currentAlarmState = 1;
+    }
+
+    bool isAnyAlarm = (currentAlarmState != 0);
 
     // 1. Cập nhật vùng nhớ dùng chung với Mutex (bảo vệ cả SensorData và Config)
     if (xSemaphoreTake(sensorDataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
       currentData.gas = gasVal;
       currentData.flame = flameStat;
-      currentData.isFire = fireDetected;
+      currentData.alarmState = currentAlarmState;
       
-      // Đọc an toàn các biến cấu hình
+      // Đọc an toàn biến cấu hình
       bool autoModeLocal = isAutoMode;
-      int thresholdLocal = gasThreshold;
       xSemaphoreGive(sensorDataMutex);
 
-      // 2. Kích hoạt tự động chỉ khi ở chế độ AUTO thực sự
-      if (autoModeLocal && fireDetected != lastFireState) {
-        SystemCmd cmd = fireDetected ? ALARM_ON : ALARM_OFF;
+      // 2. Kích hoạt lệnh tự động chỉ khi trạng thái thay đổi
+      if (autoModeLocal && currentAlarmState != lastAlarmState) {
+        SystemCmd cmd;
+        if (currentAlarmState == 3) cmd = ALARM_BOTH;
+        else if (currentAlarmState == 2) cmd = ALARM_FIRE;
+        else if (currentAlarmState == 1) cmd = ALARM_GAS;
+        else cmd = ALARM_OFF;
+
         if (xQueueSend(controlQueue, &cmd, pdMS_TO_TICKS(10)) != pdPASS) {
            Serial.println(F("Err: Queue Full"));
         }
-        lastFireState = fireDetected;
-      } else if (!autoModeLocal && fireDetected != lastFireState) {
-        lastFireState = fireDetected; // Cập nhật trạng thái nhưng không làm gì
+        lastAlarmState = currentAlarmState;
+      } else if (!autoModeLocal && currentAlarmState != lastAlarmState) {
+        lastAlarmState = currentAlarmState; // Cập nhật để theo dõi nhưng không gửi lệnh
       }
     }
 
@@ -146,18 +168,32 @@ void TaskControlActuators(void *pvParameters) {
   for (;;) {
     if (xQueueReceive(controlQueue, &receivedCmd, portMAX_DELAY) == pdTRUE) {
       switch (receivedCmd) {
-        case ALARM_ON:
+        case ALARM_GAS:
+          digitalWrite(RELAY_PUMP_PIN, LOW); // Không bật máy bơm
+          digitalWrite(RELAY_FAN_PIN, HIGH); // Bật quạt để tản khí gas
+          digitalWrite(BUZZER_PIN, HIGH);    // Cảnh báo còi
+          doorServo.write(0);                // Mở cửa thoát điểm
+          Serial.println(F(">> SYSTEM: ALARM GAS! FAN=ON, DOOR=OPEN"));
+          break;
+        case ALARM_FIRE:
+          digitalWrite(RELAY_PUMP_PIN, HIGH); // Bật bơm dập lửa
+          digitalWrite(RELAY_FAN_PIN, LOW);   // Không bật quạt tránh cung cấp oxy cho ngọn lửa
+          digitalWrite(BUZZER_PIN, HIGH);     // Cảnh báo còi
+          doorServo.write(0);                 // Mở cửa
+          Serial.println(F(">> SYSTEM: ALARM FIRE! PUMP=ON, DOOR=OPEN"));
+          break;
+        case ALARM_BOTH:
           digitalWrite(RELAY_PUMP_PIN, HIGH);
-          digitalWrite(RELAY_FAN_PIN, HIGH);
+          digitalWrite(RELAY_FAN_PIN, LOW);
           digitalWrite(BUZZER_PIN, HIGH);
-          doorServo.write(90);
-          Serial.println(">> SYSTEM: ALARM ON!");
+          doorServo.write(0);
+          Serial.println(F(">> SYSTEM: EXTREME ALARM! PUMP=ON, FAN=OFF, DOOR=OPEN"));
           break;
         case ALARM_OFF:
           digitalWrite(RELAY_PUMP_PIN, LOW);
           digitalWrite(RELAY_FAN_PIN, LOW);
           digitalWrite(BUZZER_PIN, LOW);
-          doorServo.write(0);
+          doorServo.write(90);
           Serial.println(F(">> ALARM OFF"));
           break;
         case PUMP_ON:
@@ -177,11 +213,11 @@ void TaskControlActuators(void *pvParameters) {
           Serial.println(F(">> FAN OFF"));
           break;
         case DOOR_OPEN:
-          doorServo.write(90);
+          doorServo.write(0);
           Serial.println(F(">> DOOR OPEN"));
           break;
         case DOOR_CLOSE:
-          doorServo.write(0);
+          doorServo.write(90);
           Serial.println(F(">> DOOR CLOSE"));
           break;
       }
@@ -263,7 +299,7 @@ void TaskUARTComm(void *pvParameters) {
     // 4. Lấy trạng thái chân thực tế thời gian thực
     int pStat = digitalRead(RELAY_PUMP_PIN);
     int fStat = digitalRead(RELAY_FAN_PIN);
-    int dStat = (doorServo.read() > 45) ? 1 : 0;
+    int dStat = (doorServo.read() < 45) ? 1 : 0;
 
     // 5. Đóng gói và gửi DATA lên ESP32
     // Định dạng: DATA:Gas,Flame,IsFire,Pump,Fan,Door,Mode
@@ -272,7 +308,7 @@ void TaskUARTComm(void *pvParameters) {
     Serial.print(',');
     Serial.print(localData.flame);
     Serial.print(',');
-    Serial.print(localData.isFire ? 1 : 0);
+    Serial.print(localData.alarmState);
     Serial.print(',');
     Serial.print(pStat);
     Serial.print(',');

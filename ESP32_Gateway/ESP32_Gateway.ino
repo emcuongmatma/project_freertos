@@ -25,7 +25,7 @@ char pass[] = "88888888";
 // ==========================================
 int gasValue = 0;
 int flameStatus = 1;
-bool isFire = false;
+uint8_t currentAlarmState = 0;
 int pumpState = 0;
 int fanState = 0;
 int doorState = 0;
@@ -77,7 +77,7 @@ void loop() {
       if (idx1 > 0 && idx6 > 0) {
         gasValue = payload.substring(0, idx1).toInt();
         flameStatus = payload.substring(idx1 + 1, idx2).toInt();
-        isFire = (payload.substring(idx2 + 1, idx3).toInt() == 1);
+        currentAlarmState = payload.substring(idx2 + 1, idx3).toInt();
         pumpState = payload.substring(idx3 + 1, idx4).toInt();
         fanState = payload.substring(idx4 + 1, idx5).toInt();
         doorState = payload.substring(idx5 + 1, idx6).toInt();
@@ -95,7 +95,7 @@ void loop() {
 void updateBlynk() {
   static unsigned long lastGasUpdate = 0;
   static int lastFlameStatus = -1;
-  static bool lastIsFire = false;
+  static uint8_t lastAlarmState = 255;
   static int lastPumpState = -1;
   static int lastFanState = -1;
   static int lastDoorState = -1;
@@ -113,14 +113,17 @@ void updateBlynk() {
     lastFlameStatus = flameStatus;
   }
 
-  if (isFire != lastIsFire) {
-    if (isFire) {
-      if (flameStatus == 0) Blynk.virtualWrite(V2, "CẢNH BÁO CHÁY!");
-      else Blynk.virtualWrite(V2, "RÒ RỈ GAS!");
+  if (currentAlarmState != lastAlarmState) {
+    if (currentAlarmState == 3) {
+      Blynk.virtualWrite(V2, "CHÁY + RÒ RỈ GAS!");
+    } else if (currentAlarmState == 2) {
+      Blynk.virtualWrite(V2, "CẢNH BÁO CHÁY!");
+    } else if (currentAlarmState == 1) {
+      Blynk.virtualWrite(V2, "RÒ RỈ GAS!");
     } else {
       Blynk.virtualWrite(V2, "BÌNH THƯỜNG");
     }
-    lastIsFire = isFire;
+    lastAlarmState = currentAlarmState;
   }
 
   // 3. Đồng bộ feedback thiết bị (chỉ ghi đè khi ở Auto)
@@ -150,11 +153,13 @@ void updateBlynk() {
     lastMode = isAutoMode;
   }
 
-  // 5. Gửi thông báo đẩy về điện thoại mỗi 30s nếu có cháy
-  if (isFire) {
+  // 5. Gửi thông báo đẩy về điện thoại mỗi 30s nếu có sự cố
+  if (currentAlarmState != 0) {
     static unsigned long lastNotify = 0;
     if (millis() - lastNotify > 30000) {
-      Blynk.logEvent("fire_alert", "Cảnh báo! Phát hiện rò rỉ hoặc cháy!");
+      if (currentAlarmState == 3) Blynk.logEvent("fire_alert", "NGUY HIỂM TỘT ĐỘ! Phát hiện CHÁY và RÒ RỈ GAS!");
+      else if (currentAlarmState == 2) Blynk.logEvent("fire_alert", "Cảnh báo! Phát hiện CHÁY!");
+      else Blynk.logEvent("fire_alert", "Cảnh báo! Phát hiện RÒ RỈ GAS!");
       lastNotify = millis();
     }
   }
