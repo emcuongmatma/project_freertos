@@ -6,7 +6,14 @@
 
 // --- Định nghĩa Cảm biến (Inputs) ---
 #define MQ2_PIN A0
-#define FLAME_PIN 2
+#define FLAME1_PIN 2
+#define FLAME2_PIN 3
+#define FLAME3_PIN 4
+
+// --- Định nghĩa Đèn LED Báo Lối Ra ---
+#define LED_EXIT1_PIN 5
+#define LED_EXIT2_PIN 6
+#define LED_EXIT3_PIN 7
 
 // --- Định nghĩa Cơ cấu chấp hành (Outputs) ---
 #define SERVO_PIN 9
@@ -20,12 +27,12 @@ Servo doorServo;
 // --- Dữ liệu hệ thống ---
 struct SensorData {
   int gas;
-  int flame;
+  int flame[3];
   uint8_t alarmState; // 0: Bình thường, 1: Gas, 2: Lửa, 3: Cả hai
 };
 
 // Khởi tạo giá trị mặc định cho cảm biến
-SensorData currentData = { 0, 1, 0 };
+SensorData currentData = { 0, {1, 1, 1}, 0 };
 
 // Ngưỡng phát hiện khí Gas (Có thể thay đổi từ Blynk)
 int gasThreshold = 300;
@@ -65,7 +72,12 @@ void setup() {
 
   // Khởi tạo chân I/O
   pinMode(MQ2_PIN, INPUT);
-  pinMode(FLAME_PIN, INPUT);
+  pinMode(FLAME1_PIN, INPUT);
+  pinMode(FLAME2_PIN, INPUT);
+  pinMode(FLAME3_PIN, INPUT);
+  pinMode(LED_EXIT1_PIN, OUTPUT);
+  pinMode(LED_EXIT2_PIN, OUTPUT);
+  pinMode(LED_EXIT3_PIN, OUTPUT);
   pinMode(RELAY_PUMP_PIN, OUTPUT);
   pinMode(RELAY_FAN_PIN, OUTPUT);
   pinMode(BUZZER_PIN, OUTPUT);
@@ -74,6 +86,9 @@ void setup() {
   digitalWrite(RELAY_PUMP_PIN, LOW);
   digitalWrite(RELAY_FAN_PIN, LOW);
   digitalWrite(BUZZER_PIN, LOW);
+  digitalWrite(LED_EXIT1_PIN, LOW);
+  digitalWrite(LED_EXIT2_PIN, LOW);
+  digitalWrite(LED_EXIT3_PIN, LOW);
 
   doorServo.attach(SERVO_PIN);
   doorServo.write(90);
@@ -108,12 +123,15 @@ void TaskReadSensors(void *pvParameters) {
 
   for (;;) {
     int gasVal = analogRead(MQ2_PIN);
-    int flameStat = digitalRead(FLAME_PIN);
+    int f1 = digitalRead(FLAME1_PIN);
+    int f2 = digitalRead(FLAME2_PIN);
+    int f3 = digitalRead(FLAME3_PIN);
     
     int localThreshold = gasThreshold;
     
     bool gasDetected = (gasVal > localThreshold);
-    bool fireDetected = (flameStat == LOW);
+    // Có cháy báo động nếu bất kỳ phòng nào phát hiện
+    bool fireDetected = (f1 == LOW || f2 == LOW || f3 == LOW);
 
     // Xác định trạng thái khẩn cấp hiện tại
     uint8_t currentAlarmState = 0;
@@ -130,7 +148,9 @@ void TaskReadSensors(void *pvParameters) {
     // 1. Cập nhật vùng nhớ dùng chung với Mutex (bảo vệ cả SensorData và Config)
     if (xSemaphoreTake(sensorDataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
       currentData.gas = gasVal;
-      currentData.flame = flameStat;
+      currentData.flame[0] = f1;
+      currentData.flame[1] = f2;
+      currentData.flame[2] = f3;
       currentData.alarmState = currentAlarmState;
       
       // Đọc an toàn biến cấu hình
@@ -167,11 +187,24 @@ void TaskControlActuators(void *pvParameters) {
 
   for (;;) {
     if (xQueueReceive(controlQueue, &receivedCmd, portMAX_DELAY) == pdTRUE) {
+
+      // Đọc trạng thái từng phòng để bật/tắt đèn an toàn
+      int f1 = 1, f2 = 1, f3 = 1;
+      if (xSemaphoreTake(sensorDataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        f1 = currentData.flame[0];
+        f2 = currentData.flame[1];
+        f3 = currentData.flame[2];
+        xSemaphoreGive(sensorDataMutex);
+      }
+
       switch (receivedCmd) {
         case ALARM_GAS:
           digitalWrite(RELAY_PUMP_PIN, LOW); // Không bật máy bơm
           digitalWrite(RELAY_FAN_PIN, HIGH); // Bật quạt để tản khí gas
           digitalWrite(BUZZER_PIN, HIGH);    // Cảnh báo còi
+          digitalWrite(LED_EXIT1_PIN, HIGH); // Gas lan tỏa -> Bật mọi đèn LED chỉ lối ra
+          digitalWrite(LED_EXIT2_PIN, HIGH);
+          digitalWrite(LED_EXIT3_PIN, HIGH);
           doorServo.write(0);                // Mở cửa thoát điểm
           Serial.println(F(">> SYSTEM: ALARM GAS! FAN=ON, DOOR=OPEN"));
           break;
@@ -179,20 +212,31 @@ void TaskControlActuators(void *pvParameters) {
           digitalWrite(RELAY_PUMP_PIN, HIGH); // Bật bơm dập lửa
           digitalWrite(RELAY_FAN_PIN, LOW);   // Không bật quạt tránh cung cấp oxy cho ngọn lửa
           digitalWrite(BUZZER_PIN, HIGH);     // Cảnh báo còi
+          // Tính toán lối thoát an toàn: TẮT đèn ở nơi cháy, BẬT đèn ở nơi không cháy
+          digitalWrite(LED_EXIT1_PIN, f1 == LOW ? LOW : HIGH);
+          digitalWrite(LED_EXIT2_PIN, f2 == LOW ? LOW : HIGH);
+          digitalWrite(LED_EXIT3_PIN, f3 == LOW ? LOW : HIGH);
           doorServo.write(0);                 // Mở cửa
-          Serial.println(F(">> SYSTEM: ALARM FIRE! PUMP=ON, DOOR=OPEN"));
+          Serial.println(F(">> SYSTEM: ALARM FIRE! PUMP=ON, DOOR=OPEN, SAFE-ROUTE ACTIVE"));
           break;
         case ALARM_BOTH:
           digitalWrite(RELAY_PUMP_PIN, HIGH);
           digitalWrite(RELAY_FAN_PIN, LOW);
           digitalWrite(BUZZER_PIN, HIGH);
+          // Tính toán lối thoát an toàn
+          digitalWrite(LED_EXIT1_PIN, f1 == LOW ? LOW : HIGH);
+          digitalWrite(LED_EXIT2_PIN, f2 == LOW ? LOW : HIGH);
+          digitalWrite(LED_EXIT3_PIN, f3 == LOW ? LOW : HIGH);
           doorServo.write(0);
-          Serial.println(F(">> SYSTEM: EXTREME ALARM! PUMP=ON, FAN=OFF, DOOR=OPEN"));
+          Serial.println(F(">> SYSTEM: EXTREME ALARM! PUMP=ON, FAN=OFF, DOOR=OPEN, SAFE-ROUTE ACTIVE"));
           break;
         case ALARM_OFF:
           digitalWrite(RELAY_PUMP_PIN, LOW);
           digitalWrite(RELAY_FAN_PIN, LOW);
           digitalWrite(BUZZER_PIN, LOW);
+          digitalWrite(LED_EXIT1_PIN, LOW); // Tắt đèn khi an toàn
+          digitalWrite(LED_EXIT2_PIN, LOW);
+          digitalWrite(LED_EXIT3_PIN, LOW);
           doorServo.write(90);
           Serial.println(F(">> ALARM OFF"));
           break;
@@ -306,7 +350,11 @@ void TaskUARTComm(void *pvParameters) {
     Serial.print(F("DATA:"));
     Serial.print(localData.gas);
     Serial.print(',');
-    Serial.print(localData.flame);
+    
+    // Gộp trạng thái 3 cảm biến thành 1 để giữ tương thích với App ESP32 (Chỉ cần 1 cái = LOW là báo cháy)
+    int mergedFlame = (localData.flame[0] == LOW || localData.flame[1] == LOW || localData.flame[2] == LOW) ? 0 : 1;
+    Serial.print(mergedFlame);
+    
     Serial.print(',');
     Serial.print(localData.alarmState);
     Serial.print(',');
