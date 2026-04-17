@@ -209,26 +209,26 @@ void TaskControlActuators(void *pvParameters) {
           Serial.println(F(">> SYSTEM: ALARM GAS! FAN=ON, DOOR=OPEN"));
           break;
         case ALARM_FIRE:
-          digitalWrite(RELAY_PUMP_PIN, HIGH); // Bật bơm dập lửa
-          digitalWrite(RELAY_FAN_PIN, LOW);   // Không bật quạt tránh cung cấp oxy cho ngọn lửa
-          digitalWrite(BUZZER_PIN, HIGH);     // Cảnh báo còi
-          // Tính toán lối thoát an toàn: TẮT đèn ở nơi cháy, BẬT đèn ở nơi không cháy
-          digitalWrite(LED_EXIT1_PIN, f1 == LOW ? LOW : HIGH);
-          digitalWrite(LED_EXIT2_PIN, f2 == LOW ? LOW : HIGH);
-          digitalWrite(LED_EXIT3_PIN, f3 == LOW ? LOW : HIGH);
-          doorServo.write(0);                 // Mở cửa
-          Serial.println(F(">> SYSTEM: ALARM FIRE! PUMP=ON, DOOR=OPEN, SAFE-ROUTE ACTIVE"));
-          break;
         case ALARM_BOTH:
-          digitalWrite(RELAY_PUMP_PIN, HIGH);
-          digitalWrite(RELAY_FAN_PIN, LOW);
-          digitalWrite(BUZZER_PIN, HIGH);
-          // Tính toán lối thoát an toàn
-          digitalWrite(LED_EXIT1_PIN, f1 == LOW ? LOW : HIGH);
-          digitalWrite(LED_EXIT2_PIN, f2 == LOW ? LOW : HIGH);
-          digitalWrite(LED_EXIT3_PIN, f3 == LOW ? LOW : HIGH);
-          doorServo.write(0);
-          Serial.println(F(">> SYSTEM: EXTREME ALARM! PUMP=ON, FAN=OFF, DOOR=OPEN, SAFE-ROUTE ACTIVE"));
+          digitalWrite(RELAY_PUMP_PIN, HIGH); // Bật bơm dập lửa
+          digitalWrite(RELAY_FAN_PIN, LOW);   // Không bật quạt tránh cung cấp oxy
+          digitalWrite(BUZZER_PIN, HIGH);     // Cảnh báo còi
+          
+          { // Block để khai báo biến cục bộ allOnFire
+            bool allOnFire = (f1 == LOW && f2 == LOW && f3 == LOW);
+            // Kịch bản: TẮT đèn ở nơi cháy, BẬT đèn ở nơi không cháy
+            // Ngoại lệ: Nếu CẢ 3 cùng cháy (allOnFire), BẬT SÁNG tất cả các đèn
+            digitalWrite(LED_EXIT1_PIN, (f1 == LOW && !allOnFire) ? LOW : HIGH);
+            digitalWrite(LED_EXIT2_PIN, (f2 == LOW && !allOnFire) ? LOW : HIGH);
+            digitalWrite(LED_EXIT3_PIN, (f3 == LOW && !allOnFire) ? LOW : HIGH);
+          }
+          
+          doorServo.write(0);                 // Mở cửa
+          if (receivedCmd == ALARM_BOTH) {
+            Serial.println(F(">> SYSTEM: EXTREME ALARM! PUMP=ON, FAN=OFF, DOOR=OPEN, SAFE-ROUTE ACTIVE"));
+          } else {
+            Serial.println(F(">> SYSTEM: ALARM FIRE! PUMP=ON, DOOR=OPEN, SAFE-ROUTE ACTIVE"));
+          }
           break;
         case ALARM_OFF:
           digitalWrite(RELAY_PUMP_PIN, LOW);
